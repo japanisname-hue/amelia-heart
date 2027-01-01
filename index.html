@@ -216,7 +216,6 @@
         lineEls[i].row.classList.toggle("active", i === idx);
       }
     }
-
     // 3. Геометрия 3D-сердца
     const canvas = document.getElementById("canvas");
     const ctx = canvas.getContext("2d");
@@ -286,7 +285,7 @@
     const ROTATE_START = 2.95;
     const BEAT_START = 3.85;
     const PERIOD = 1.04;
-    const BASE_SPIN_SPEED = 0.62; // рад/сек (~10 сек на полный оборот)
+    const BASE_SPIN_SPEED = 0.62;
 
     function project3D(x, y, z, cosY, sinY) {
       const rx = x * cosY + z * sinY;
@@ -340,7 +339,6 @@
           const edgeDist = distToHeartEdge(nx, ny);
           const isRim = edgeDist < 0.085;
 
-          // Объёмная толщина сердца: максимальна в центре, плавно сходит в 0 на контуре
           const zDepth = isRim ? 0 : Math.pow(Math.min(1, edgeDist / 0.52), 0.56) * 0.42;
           const sides = isRim ? [0] : [1, -1];
 
@@ -528,17 +526,14 @@
     let didCollide = false;
     let collisionFlash = 0;
 
-    // Параметры 3D-вращения и свайпа пальцем
     let rotY = 0;
     let extraSpinVel = 0;
     let isDragging = false;
-    let dragStartX = 0;
     let dragLastX = 0;
     let dragMoved = 0;
 
     canvas.addEventListener("pointerdown", (e) => {
       isDragging = true;
-      dragStartX = e.clientX;
       dragLastX = e.clientX;
       dragMoved = 0;
     });
@@ -558,7 +553,6 @@
     function endPointer(e) {
       if (!isDragging) return;
       isDragging = false;
-      // Если это был короткий тап, а не свайп — делаем сильный удар сердца
       if (dragMoved < 10) {
         const t = (performance.now() - startTime) / 1000;
         if (t < BEAT_START) {
@@ -576,13 +570,11 @@
     canvas.addEventListener("pointercancel", () => { isDragging = false; });
 
     const renderList = [];
-
     function animate(now) {
       const dt = Math.min(0.05, (now - lastTime) / 1000);
       lastTime = now;
       const t = (now - startTime) / 1000;
 
-      // Появление строк кода по этапам
       for (let i = 0; i < lineEls.length; i++) {
         if (!lineEls[i].shown && t >= lineEls[i].at) {
           lineEls[i].shown = true;
@@ -591,7 +583,6 @@
         }
       }
 
-      // Плавный разгон 3D-вращения после сборки
       if (!isDragging) {
         const spinRamp = Math.max(0, Math.min(1, (t - ROTATE_START) / 1.4));
         const smoothRamp = spinRamp * spinRamp * (3 - 2 * spinRamp);
@@ -603,7 +594,6 @@
       const sinY = Math.sin(rotY);
       const faceFactor = Math.abs(cosY);
 
-      // Фаза биения сердца
       const isBeating = t >= BEAT_START;
       let phase = 0;
       let pulse = 0;
@@ -657,8 +647,8 @@
         ctx.fill();
       }
 
-      // 3. Внешние чёткие волны-кольца в 3D-плоскости сердца
-      waves.length - 1; i >= 0; i--) {
+      // 3. Внешние волны-кольца
+      for (let i = shockwaves.length - 1; i >= 0; i--) {
         const sw = shockwaves[i];
         sw.scale += sw.speed * dt;
         const progress = (sw.scale - 0.98) / (sw.maxScale - 0.98);
@@ -677,13 +667,12 @@
         ctx.restore();
       }
 
-      // Обновление внутренних волн
       for (let i = waves.length - 1; i >= 0; i--) {
         waves[i].r += waves[i].speed * dt;
         if (waves[i].r > 1.65) waves.splice(i, 1);
       }
 
-      // 4. Рубиновая подложка (мягко затухает при развороте ребром, чтобы сердце оставалось объёмным)
+      // 4. Рубиновая подложка
       const fillReveal = Math.max(0, Math.min(1, (t - 1.65) / 1.95));
       const beatScale = 1 + pulse * 0.085;
       if (fillReveal > 0 && faceFactor > 0.12) {
@@ -705,7 +694,7 @@
         ctx.restore();
       }
 
-      // 5. Подготовка и сортировка всех 3D-букв по глубине (дальние -> ближние)
+      // 5. Сортировка 3D-букв по глубине
       renderList.length = 0;
 
       for (let i = 0; i < cells.length; i++) {
@@ -714,7 +703,7 @@
         if (rawU <= 0) continue;
 
         let x3, y3, z3;
-        let mode = 1; // 0 = полёт, 1 = на месте
+        let mode = 1;
         let flyGlow = 0;
         let appearAlpha = 1;
         let peakEnergy = 0;
@@ -768,7 +757,7 @@
 
       renderList.sort((a, b) => a.rz - b.rz);
 
-      // 6. Отрисовка 3D-букв с учётом глубины и перспективы
+      // 6. Отрисовка 3D-букв
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       let lastFontPx = -1;
@@ -777,14 +766,12 @@
         const item = renderList[i];
         const p = item.p;
 
-        // Квантуем размер шрифта с шагом 0.5px для плавной 60fps отрисовки на телефоне
         const fontPx = Math.round(p.fontSize * item.persp * 2) / 2;
         if (fontPx !== lastFontPx) {
           ctx.font = `600 ${fontPx}px ui-monospace, SFMono-Regular, Menlo, monospace`;
           lastFontPx = fontPx;
         }
 
-        // Задняя сторона мягко приглушается, создавая реалистичный 3D-объём
         const depthNorm = Math.max(0, Math.min(1, (item.rz / (heartRadius * 0.95) + 1) * 0.5));
         const depthAlpha = 0.24 + 0.76 * Math.pow(depthNorm, 0.85);
 
@@ -818,7 +805,7 @@
         ctx.fillText(p.ch, item.sx, item.sy);
       }
 
-      // 7. Прорисовка контура кометами -> вращающийся неоновый контур сердца
+      // 7. Прорисовка контура кометами и неоновая обводка
       if (t >= TRACE_START && t < TRACE_END) {
         const rawTrace = (t - TRACE_START) / (TRACE_END - TRACE_START);
         const traceP = rawTrace < 0.5
