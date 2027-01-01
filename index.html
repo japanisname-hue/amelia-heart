@@ -658,4 +658,241 @@
       }
 
       // 3. Внешние чёткие волны-кольца в 3D-плоскости сердца
-      for (let i = shock
+      waves.length - 1; i >= 0; i--) {
+        const sw = shockwaves[i];
+        sw.scale += sw.speed * dt;
+        const progress = (sw.scale - 0.98) / (sw.maxScale - 0.98);
+        if (progress >= 1) {
+          shockwaves.splice(i, 1);
+          continue;
+        }
+        const fade = Math.pow(1 - progress, 1.45) * sw.alpha;
+        ctx.save();
+        drawHeartPath3D(heartRadius * sw.scale, cosY, sinY);
+        ctx.strokeStyle = `rgba(255, 58, 102, ${fade})`;
+        ctx.lineWidth = sw.lineWidth * (1 - progress * 0.45);
+        ctx.shadowColor = "rgba(255, 30, 80, 0.9)";
+        ctx.shadowBlur = 14;
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Обновление внутренних волн
+      for (let i = waves.length - 1; i >= 0; i--) {
+        waves[i].r += waves[i].speed * dt;
+        if (waves[i].r > 1.65) waves.splice(i, 1);
+      }
+
+      // 4. Рубиновая подложка (мягко затухает при развороте ребром, чтобы сердце оставалось объёмным)
+      const fillReveal = Math.max(0, Math.min(1, (t - 1.65) / 1.95));
+      const beatScale = 1 + pulse * 0.085;
+      if (fillReveal > 0 && faceFactor > 0.12) {
+        ctx.save();
+        drawHeartPath3D(heartRadius * beatScale, cosY, sinY);
+        const fillAlpha = fillReveal * Math.pow(faceFactor, 0.7);
+        const fillGrad = ctx.createRadialGradient(
+          centerX - heartRadius * 0.2 * cosY,
+          centerY - heartRadius * 0.25,
+          heartRadius * 0.05,
+          centerX,
+          centerY,
+          heartRadius * 1.1
+        );
+        fillGrad.addColorStop(0, `rgba(115, 8, 32, ${0.24 * fillAlpha})`);
+        fillGrad.addColorStop(1, `rgba(38, 2, 12, ${0.34 * fillAlpha})`);
+        ctx.fillStyle = fillGrad;
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // 5. Подготовка и сортировка всех 3D-букв по глубине (дальние -> ближние)
+      renderList.length = 0;
+
+      for (let i = 0; i < cells.length; i++) {
+        const p = cells[i];
+        const rawU = (t - p.assembleDelay) / p.assembleDuration;
+        if (rawU <= 0) continue;
+
+        let x3, y3, z3;
+        let mode = 1; // 0 = полёт, 1 = на месте
+        let flyGlow = 0;
+        let appearAlpha = 1;
+        let peakEnergy = 0;
+        let isSpark = false;
+
+        if (rawU < 1) {
+          mode = 0;
+          const e = 1 - Math.pow(1 - rawU, 3);
+          const curR = p.startR + (p.targetR - p.startR) * e;
+          const curAngle = p.targetAngle + p.swirlOffset * (1 - e);
+          x3 = Math.cos(curAngle) * curR;
+          y3 = Math.sin(curAngle) * curR;
+          z3 = p.startZ + (p.dz - p.startZ) * e;
+          appearAlpha = Math.min(1, rawU * 2.2);
+          flyGlow = 1 - e;
+        } else {
+          let waveEnergy = 0;
+          for (let w = 0; w < waves.length; w++) {
+            const wv = waves[w];
+            const dist = p.rNorm - wv.r;
+            const crest = Math.exp(-(dist * dist) / (wv.width * wv.width)) * wv.strength;
+            if (crest > waveEnergy) waveEnergy = crest;
+          }
+
+          const radialPush = 1 + pulse * 0.085 + waveEnergy * 0.07;
+          x3 = p.dx * radialPush;
+          y3 = p.dy * radialPush;
+          z3 = p.dz * radialPush;
+
+          const sinceLand = t - (p.assembleDelay + p.assembleDuration);
+          const landFlash = sinceLand < 0.35 ? Math.exp(-Math.pow(sinceLand / 0.12, 2)) * 0.85 : 0;
+          const shimmer = Math.sin(t * p.sparkleRate + p.seed);
+          isSpark = shimmer > 0.96;
+          peakEnergy = Math.max(waveEnergy, landFlash);
+        }
+
+        const proj = project3D(x3, y3, z3, cosY, sinY);
+        renderList.push({
+          p,
+          sx: proj.sx,
+          sy: proj.sy,
+          rz: proj.rz,
+          persp: proj.persp,
+          mode,
+          flyGlow,
+          appearAlpha,
+          peakEnergy,
+          isSpark
+        });
+      }
+
+      renderList.sort((a, b) => a.rz - b.rz);
+
+      // 6. Отрисовка 3D-букв с учётом глубины и перспективы
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      let lastFontPx = -1;
+
+      for (let i = 0; i < renderList.length; i++) {
+        const item = renderList[i];
+        const p = item.p;
+
+        // Квантуем размер шрифта с шагом 0.5px для плавной 60fps отрисовки на телефоне
+        const fontPx = Math.round(p.fontSize * item.persp * 2) / 2;
+        if (fontPx !== lastFontPx) {
+          ctx.font = `600 ${fontPx}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+          lastFontPx = fontPx;
+        }
+
+        // Задняя сторона мягко приглушается, создавая реалистичный 3D-объём
+        const depthNorm = Math.max(0, Math.min(1, (item.rz / (heartRadius * 0.95) + 1) * 0.5));
+        const depthAlpha = 0.24 + 0.76 * Math.pow(depthNorm, 0.85);
+
+        if (item.mode === 0) {
+          const g = Math.round(115 + item.flyGlow * 135);
+          const b = Math.round(145 + item.flyGlow * 105);
+          ctx.fillStyle = `rgba(255, ${g}, ${b}, ${item.appearAlpha * (0.55 + item.flyGlow * 0.45) * depthAlpha})`;
+          ctx.fillText(p.ch, item.sx, item.sy);
+          continue;
+        }
+
+        const rimBoost = p.isRim ? 0.30 : 0;
+        const baseAlpha = Math.min(
+          1,
+          0.38 + p.gloss * 0.20 + rimBoost + pulse * 0.18 + item.peakEnergy * 0.65
+        );
+        const finalAlpha = Math.min(1, baseAlpha * depthAlpha);
+
+        if (item.peakEnergy > 0.40 || item.isSpark) {
+          const mix = Math.min(1, item.peakEnergy * 1.15);
+          const g = Math.round(95 + mix * 145);
+          const b = Math.round(125 + mix * 120);
+          ctx.fillStyle = `rgba(255, ${g}, ${b}, ${finalAlpha})`;
+        } else {
+          const r = Math.min(255, Math.round((190 + 65 * depthNorm) + (p.isRim ? 25 : 0) + item.peakEnergy * 35));
+          const g = Math.min(150, Math.round(14 + p.gloss * 28 * depthNorm + (p.isRim ? 32 : 0) + item.peakEnergy * 85));
+          const b = Math.min(165, Math.round(38 + p.gloss * 34 * depthNorm + (p.isRim ? 42 : 0) + item.peakEnergy * 95));
+          ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${finalAlpha})`;
+        }
+
+        ctx.fillText(p.ch, item.sx, item.sy);
+      }
+
+      // 7. Прорисовка контура кометами -> вращающийся неоновый контур сердца
+      if (t >= TRACE_START && t < TRACE_END) {
+        const rawTrace = (t - TRACE_START) / (TRACE_END - TRACE_START);
+        const traceP = rawTrace < 0.5
+          ? 2 * rawTrace * rawTrace
+          : 1 - Math.pow(-2 * rawTrace + 2, 2) / 2;
+
+        ctx.save();
+        ctx.strokeStyle = "rgba(255, 80, 122, 0.95)";
+        ctx.lineWidth = 2.4;
+        ctx.lineCap = "round";
+        ctx.shadowColor = "rgba(255, 28, 82, 1)";
+        ctx.shadowBlur = 16;
+
+        const rightTip = drawHalfTrace(centerX, centerY, heartRadius, traceP, 1);
+        const leftTip = drawHalfTrace(centerX, centerY, heartRadius, traceP, -1);
+        ctx.restore();
+
+        drawCometTip(rightTip.x, rightTip.y, 1.0);
+        drawCometTip(leftTip.x, leftTip.y, 1.0);
+
+        spawnSparks(rightTip.x, rightTip.y, 2, 12, 48);
+        spawnSparks(leftTip.x, leftTip.y, 2, 12, 48);
+      } else if (t >= TRACE_END) {
+        if (!didCollide) {
+          didCollide = true;
+          collisionFlash = 1.0;
+          const tipX = centerX + heartPoly[HALF_POINTS].x * heartRadius;
+          const tipY = centerY + heartPoly[HALF_POINTS].y * heartRadius;
+          spawnSparks(tipX, tipY, 34, 35, 165);
+          shockwaves.push({
+            scale: 0.99,
+            maxScale: 1.28,
+            speed: 0.65,
+            alpha: 0.72,
+            lineWidth: 2.0
+          });
+          haptic("light");
+        }
+
+        ctx.save();
+        drawHeartPath3D(heartRadius * beatScale, cosY, sinY);
+        const rimAlpha = Math.min(1, (0.48 + pulse * 0.45 + collisionFlash * 0.45) * (0.42 + 0.58 * faceFactor));
+        ctx.strokeStyle = `rgba(255, 76, 118, ${rimAlpha})`;
+        ctx.lineWidth = 1.6 + pulse * 0.9 + collisionFlash * 0.9;
+        ctx.shadowColor = "rgba(255, 25, 75, 0.95)";
+        ctx.shadowBlur = 12 + pulse * 10 + collisionFlash * 12;
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // 8. Искры от комет и вспышки
+      for (let i = traceSparks.length - 1; i >= 0; i--) {
+        const sp = traceSparks[i];
+        sp.x += sp.vx * dt;
+        sp.y += sp.vy * dt;
+        sp.vx *= Math.pow(0.2, dt);
+        sp.vy *= Math.pow(0.2, dt);
+        sp.life -= sp.decay * dt;
+        if (sp.life <= 0) {
+          traceSparks.splice(i, 1);
+          continue;
+        }
+        ctx.fillStyle = `rgba(255, ${Math.round(135 + sp.life * 115)}, ${Math.round(160 + sp.life * 90)}, ${sp.life})`;
+        ctx.beginPath();
+        ctx.arc(sp.x, sp.y, sp.size * sp.life, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      requestAnimationFrame(animate);
+    }
+
+    buildHeart();
+    window.addEventListener("resize", buildHeart);
+    requestAnimationFrame(animate);
+  </script>
+</body>
+</html>
