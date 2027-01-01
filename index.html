@@ -22,6 +22,7 @@
       padding: 20px 14px 18px;
       user-select: none;
       -webkit-tap-highlight-color: transparent;
+      touch-action: none;
     }
 
     .title {
@@ -66,7 +67,11 @@
       width: 100%;
       height: 100%;
       display: block;
-      cursor: pointer;
+      cursor: grab;
+    }
+
+    canvas:active {
+      cursor: grabbing;
     }
 
     .editor {
@@ -136,6 +141,7 @@
     .var { color: #f6e7eb; }
     .str { color: #ffd166; }
     .op { color: #ff8fa3; }
+    .bool { color: #ff4d6d; }
   </style>
 </head>
 <body>
@@ -185,12 +191,12 @@
       if (titleIdx >= titleStr.length) clearInterval(titleTimer);
     }, 100);
 
-    // 2. Окно с кодом (синхронизировано с этапами сборки)
+    // 2. Окно с кодом
     const codeLines = [
       { num: 4, at: 0.12, html: '<span class="kw">const</span> <span class="var">to</span> <span class="op">=</span> <span class="str">"Амеля"</span>' },
       { num: 5, at: 0.30, html: '<span class="kw">await</span> <span class="var">heart</span>.<span class="fn">drawOutline</span>()' },
       { num: 6, at: 1.55, html: '<span class="kw">await</span> <span class="var">heart</span>.<span class="fn">fill</span>(<span class="str">"я тебя люблю"</span>)' },
-      { num: 7, at: 3.78, html: '<span class="var">heart</span>.<span class="fn">beatForever</span>(<span class="var">to</span>)' }
+      { num: 7, at: 3.78, html: '<span class="var">heart</span>.<span class="fn">rotate3D</span>({ <span class="var">beat</span>: <span class="bool">true</span> })' }
     ];
 
     const codeBody = document.getElementById("codeBody");
@@ -211,7 +217,7 @@
       }
     }
 
-    // 3. Геометрия классического сердца
+    // 3. Геометрия 3D-сердца
     const canvas = document.getElementById("canvas");
     const ctx = canvas.getContext("2d");
 
@@ -232,7 +238,6 @@
       "σ' αγαπώ "
     ];
 
-    // Чётное число точек: индекс 0 = верхний изгиб, индекс 110 = острый низ
     const POLY_POINTS = 220;
     const HALF_POINTS = POLY_POINTS / 2;
     const heartPoly = [];
@@ -273,13 +278,28 @@
     let traceSparks = [];
     let waves = [];
     let shockwaves = [];
-    let W = 0, H = 0, centerX = 0, centerY = 0, heartRadius = 100;
+    let W = 0, H = 0, centerX = 0, centerY = 0, heartRadius = 100, focal = 460;
 
-    // Тайминги красивой сборки
+    // Тайминги сборки и вращения
     const TRACE_START = 0.25;
     const TRACE_END = 1.65;
+    const ROTATE_START = 2.95;
     const BEAT_START = 3.85;
     const PERIOD = 1.04;
+    const BASE_SPIN_SPEED = 0.62; // рад/сек (~10 сек на полный оборот)
+
+    function project3D(x, y, z, cosY, sinY) {
+      const rx = x * cosY + z * sinY;
+      const rz = -x * sinY + z * cosY;
+      const denom = Math.max(40, focal - rz);
+      const persp = focal / denom;
+      return {
+        sx: centerX + rx * persp,
+        sy: centerY + y * persp,
+        rz,
+        persp
+      };
+    }
 
     function buildHeart() {
       const rect = canvas.parentElement.getBoundingClientRect();
@@ -292,17 +312,18 @@
 
       centerX = W / 2;
       centerY = H / 2;
-      heartRadius = Math.min(W * 0.42, H * 0.41);
+      heartRadius = Math.min(W * 0.40, H * 0.39);
+      focal = heartRadius * 4.6;
 
-      const fontSize = Math.max(8.5, Math.min(11.5, heartRadius / 15.5));
-      const colStep = fontSize * 0.62;
-      const rowStep = fontSize * 1.06;
+      const fontSize = Math.max(8.5, Math.min(11.5, heartRadius / 14.5));
+      const colStep = fontSize * 0.72;
+      const rowStep = fontSize * 1.16;
 
       const cols = Math.floor((heartRadius * 2.15) / colStep);
       const rows = Math.floor((heartRadius * 2.0) / rowStep);
 
       let stream = "";
-      for (let i = 0; i < 500; i++) stream += phrases[i % phrases.length];
+      for (let i = 0; i < 600; i++) stream += phrases[i % phrases.length];
       let cursor = 0;
 
       cells = [];
@@ -319,47 +340,59 @@
           const edgeDist = distToHeartEdge(nx, ny);
           const isRim = edgeDist < 0.085;
 
-          let ch = stream[cursor++ % stream.length];
-          if (ch === " ") {
-            if (isRim) {
-              while (ch === " ") ch = stream[cursor++ % stream.length];
-            } else {
-              continue;
+          // Объёмная толщина сердца: максимальна в центре, плавно сходит в 0 на контуре
+          const zDepth = isRim ? 0 : Math.pow(Math.min(1, edgeDist / 0.52), 0.56) * 0.42;
+          const sides = isRim ? [0] : [1, -1];
+
+          for (let sIdx = 0; sIdx < sides.length; sIdx++) {
+            let ch = stream[cursor++ % stream.length];
+            if (ch === " ") {
+              if (isRim) {
+                while (ch === " ") ch = stream[cursor++ % stream.length];
+              } else {
+                continue;
+              }
             }
+
+            const side = sides[sIdx];
+            const nz = side * zDepth;
+            const dx = px - centerX;
+            const dy = py - centerY;
+            const dz = nz * heartRadius;
+
+            const targetR = Math.hypot(dx, dy);
+            const targetAngle = Math.atan2(dy, dx);
+            const rNorm = Math.hypot(nx, ny + 0.06, nz * 0.9);
+            const gloss = Math.max(0, 1 - Math.hypot(nx + 0.34, ny + 0.36) * 1.35);
+
+            const bottomToTop = Math.max(0, Math.min(1, (0.92 - ny) / 1.72));
+            const assembleDelay = 1.48 + bottomToTop * 1.18 + Math.random() * 0.24;
+            const assembleDuration = 0.72 + Math.random() * 0.22;
+            const startR = heartRadius * (1.28 + Math.random() * 0.92);
+            const startZ = (Math.random() - 0.5) * heartRadius * 1.5;
+            const swirlSign = dx >= 0 ? 1 : -1;
+            const swirlOffset = swirlSign * (1.15 + Math.random() * 1.05);
+
+            cells.push({
+              dx,
+              dy,
+              dz,
+              targetR,
+              targetAngle,
+              rNorm,
+              isRim,
+              gloss,
+              ch,
+              fontSize,
+              assembleDelay,
+              assembleDuration,
+              startR,
+              startZ,
+              swirlOffset,
+              seed: Math.random() * Math.PI * 2,
+              sparkleRate: 1.4 + Math.random() * 2.2
+            });
           }
-
-          const dx = px - centerX;
-          const dy = py - centerY;
-          const targetR = Math.hypot(dx, dy);
-          const targetAngle = Math.atan2(dy, dx);
-          const rNorm = Math.hypot(nx, ny + 0.06);
-          const gloss = Math.max(0, 1 - Math.hypot(nx + 0.34, ny + 0.36) * 1.35);
-
-          // Заполнение снизу вверх мягкими спиралями после встречи комет в нижней точке
-          const bottomToTop = Math.max(0, Math.min(1, (0.92 - ny) / 1.72));
-          const assembleDelay = 1.48 + bottomToTop * 1.18 + Math.random() * 0.24;
-          const assembleDuration = 0.72 + Math.random() * 0.22;
-          const startR = heartRadius * (1.28 + Math.random() * 0.95);
-          const swirlSign = dx >= 0 ? 1 : -1;
-          const swirlOffset = swirlSign * (1.15 + Math.random() * 1.05);
-
-          cells.push({
-            dx,
-            dy,
-            targetR,
-            targetAngle,
-            rNorm,
-            isRim,
-            gloss,
-            ch,
-            fontSize,
-            assembleDelay,
-            assembleDuration,
-            startR,
-            swirlOffset,
-            seed: Math.random() * Math.PI * 2,
-            sparkleRate: 1.4 + Math.random() * 2.2
-          });
         }
       }
 
@@ -371,7 +404,7 @@
 
     function createEmber(randomY = false) {
       const a = Math.random() * Math.PI * 2;
-      const spread = heartRadius * (0.45 + Math.random() * 0.85);
+      const spread = heartRadius * (0.45 + Math.random() * 0.9);
       return {
         x: centerX + Math.cos(a) * spread,
         y: randomY ? centerY + (Math.random() - 0.5) * H * 0.8 : centerY + heartRadius * (0.2 + Math.random() * 0.6),
@@ -399,18 +432,22 @@
       }
     }
 
-    function drawHeartPath(cx, cy, radius) {
+    function drawHeartPath3D(radius, cosY, sinY) {
       ctx.beginPath();
       for (let i = 0; i < heartPoly.length; i++) {
-        const x = cx + heartPoly[i].x * radius;
-        const y = cy + heartPoly[i].y * radius;
-        if (i === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
+        const pt = project3D(
+          heartPoly[i].x * radius,
+          heartPoly[i].y * radius,
+          0,
+          cosY,
+          sinY
+        );
+        if (i === 0) ctx.moveTo(pt.sx, pt.sy);
+        else ctx.lineTo(pt.sx, pt.sy);
       }
       ctx.closePath();
     }
 
-    // Рисует симметричную половину контура (dir = 1 правая, dir = -1 левая) и возвращает координаты кончика кометы
     function drawHalfTrace(cx, cy, radius, progress, dir) {
       const exactSteps = progress * HALF_POINTS;
       const whole = Math.floor(exactSteps);
@@ -471,7 +508,7 @@
       waves.push({
         r: 0.0,
         speed: isMajor ? 2.15 : 1.85,
-        width: isMajor ? 0.11 : 0.095,
+        width: isMajor ? 0.12 : 0.10,
         strength
       });
 
@@ -491,24 +528,61 @@
     let didCollide = false;
     let collisionFlash = 0;
 
+    // Параметры 3D-вращения и свайпа пальцем
+    let rotY = 0;
+    let extraSpinVel = 0;
+    let isDragging = false;
+    let dragStartX = 0;
+    let dragLastX = 0;
+    let dragMoved = 0;
+
     canvas.addEventListener("pointerdown", (e) => {
-      const t = (performance.now() - startTime) / 1000;
-      if (t < BEAT_START) {
-        const rect = canvas.getBoundingClientRect();
-        spawnSparks(e.clientX - rect.left, e.clientY - rect.top, 10, 25, 95);
-        return;
-      }
-      tapBoost = 1.0;
-      spawnBeat(1.3, true);
-      haptic("medium");
+      isDragging = true;
+      dragStartX = e.clientX;
+      dragLastX = e.clientX;
+      dragMoved = 0;
     });
+
+    canvas.addEventListener("pointermove", (e) => {
+      if (!isDragging) return;
+      const dx = e.clientX - dragLastX;
+      dragLastX = e.clientX;
+      dragMoved += Math.abs(dx);
+      const t = (performance.now() - startTime) / 1000;
+      if (t >= TRACE_END) {
+        rotY += dx * 0.011;
+        extraSpinVel = Math.max(-5.5, Math.min(5.5, dx * 0.14));
+      }
+    });
+
+    function endPointer(e) {
+      if (!isDragging) return;
+      isDragging = false;
+      // Если это был короткий тап, а не свайп — делаем сильный удар сердца
+      if (dragMoved < 10) {
+        const t = (performance.now() - startTime) / 1000;
+        if (t < BEAT_START) {
+          const rect = canvas.getBoundingClientRect();
+          spawnSparks(e.clientX - rect.left, e.clientY - rect.top, 10, 25, 95);
+        } else {
+          tapBoost = 1.0;
+          spawnBeat(1.3, true);
+          haptic("medium");
+        }
+      }
+    }
+
+    canvas.addEventListener("pointerup", endPointer);
+    canvas.addEventListener("pointercancel", () => { isDragging = false; });
+
+    const renderList = [];
 
     function animate(now) {
       const dt = Math.min(0.05, (now - lastTime) / 1000);
       lastTime = now;
       const t = (now - startTime) / 1000;
 
-      // Появление строк кода по этапам сборки
+      // Появление строк кода по этапам
       for (let i = 0; i < lineEls.length; i++) {
         if (!lineEls[i].shown && t >= lineEls[i].at) {
           lineEls[i].shown = true;
@@ -517,7 +591,19 @@
         }
       }
 
-      // Расчёт фазы биения (после завершения сборки)
+      // Плавный разгон 3D-вращения после сборки
+      if (!isDragging) {
+        const spinRamp = Math.max(0, Math.min(1, (t - ROTATE_START) / 1.4));
+        const smoothRamp = spinRamp * spinRamp * (3 - 2 * spinRamp);
+        rotY += (BASE_SPIN_SPEED * smoothRamp + extraSpinVel) * dt;
+        extraSpinVel *= Math.pow(0.18, dt);
+      }
+
+      const cosY = Math.cos(rotY);
+      const sinY = Math.sin(rotY);
+      const faceFactor = Math.abs(cosY);
+
+      // Фаза биения сердца
       const isBeating = t >= BEAT_START;
       let phase = 0;
       let pulse = 0;
@@ -533,7 +619,6 @@
         tapBoost *= Math.pow(0.08, dt);
         pulse = heartbeatEnvelope(phase) + tapBoost * 0.48;
 
-        // Подсветка активной строки в ритм сердца
         if (phase >= 0.08 && phase < 0.40) setActiveLine(3);
         else setActiveLine(2);
       } else {
@@ -544,11 +629,11 @@
 
       ctx.clearRect(0, 0, W, H);
 
-      // 1. Фоновое свечение (плавно разгорается во время сборки)
+      // 1. Фоновое свечение
       const introGlow = Math.min(1, t / 3.4);
-      const glowR = heartRadius * (1.45 + pulse * 0.22 + collisionFlash * 0.18);
+      const glowR = heartRadius * (1.5 + pulse * 0.22 + collisionFlash * 0.18);
       const bgGrad = ctx.createRadialGradient(centerX, centerY, heartRadius * 0.08, centerX, centerY, glowR);
-      bgGrad.addColorStop(0, `rgba(255, 22, 68, ${(0.08 + introGlow * 0.20) + pulse * 0.24 + collisionFlash * 0.20})`);
+      bgGrad.addColorStop(0, `rgba(255, 22, 68, ${(0.08 + introGlow * 0.22) + pulse * 0.24 + collisionFlash * 0.20})`);
       bgGrad.addColorStop(0.5, `rgba(170, 8, 42, ${introGlow * 0.11 + pulse * 0.10})`);
       bgGrad.addColorStop(1, "rgba(3, 1, 3, 0)");
       ctx.fillStyle = bgGrad;
@@ -560,7 +645,7 @@
         e.x += e.vx * dt;
         e.y += e.vy * dt;
         e.life -= dt * 0.35;
-        if (e.life <= 0 || e.y < centerY - heartRadius * 1.4) {
+        if (e.life <= 0 || e.y < centerY - heartRadius * 1.45) {
           embers[i] = createEmber(false);
           embers[i].life = 1;
           continue;
@@ -572,71 +657,5 @@
         ctx.fill();
       }
 
-      // 3. Внешние чёткие волны-кольца в форме сердца
-      for (let i = shockwaves.length - 1; i >= 0; i--) {
-        const sw = shockwaves[i];
-        sw.scale += sw.speed * dt;
-        const progress = (sw.scale - 0.98) / (sw.maxScale - 0.98);
-        if (progress >= 1) {
-          shockwaves.splice(i, 1);
-          continue;
-        }
-        const fade = Math.pow(1 - progress, 1.45) * sw.alpha;
-        ctx.save();
-        drawHeartPath(centerX, centerY, heartRadius * sw.scale);
-        ctx.strokeStyle = `rgba(255, 58, 102, ${fade})`;
-        ctx.lineWidth = sw.lineWidth * (1 - progress * 0.45);
-        ctx.shadowColor = "rgba(255, 30, 80, 0.9)";
-        ctx.shadowBlur = 14;
-        ctx.stroke();
-        ctx.restore();
-      }
-
-      // Обновление внутренних волн
-      for (let i = waves.length - 1; i >= 0; i--) {
-        waves[i].r += waves[i].speed * dt;
-        if (waves[i].r > 1.55) waves.splice(i, 1);
-      }
-
-      // 4. Внутренняя рубиновая подложка сердца (появляется по мере заполнения буквами)
-      const fillReveal = Math.max(0, Math.min(1, (t - 1.65) / 1.95));
-      const beatScale = 1 + pulse * 0.085;
-      if (fillReveal > 0) {
-        ctx.save();
-        drawHeartPath(centerX, centerY, heartRadius * beatScale);
-        const fillGrad = ctx.createRadialGradient(
-          centerX - heartRadius * 0.25,
-          centerY - heartRadius * 0.28,
-          heartRadius * 0.05,
-          centerX,
-          centerY,
-          heartRadius * 1.1
-        );
-        fillGrad.addColorStop(0, `rgba(115, 8, 32, ${0.28 * fillReveal})`);
-        fillGrad.addColorStop(1, `rgba(38, 2, 12, ${0.40 * fillReveal})`);
-        ctx.fillStyle = fillGrad;
-        ctx.fill();
-        ctx.restore();
-      }
-
-      // 5. Буквы: спиральная сборка -> чёткое сердце с волнами
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      if (cells.length) {
-        ctx.font = `600 ${cells[0].fontSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-      }
-
-      for (let i = 0; i < cells.length; i++) {
-        const p = cells[i];
-        const rawU = (t - p.assembleDelay) / p.assembleDuration;
-        if (rawU <= 0) continue;
-
-        let x, y;
-        let flyGlow = 0;
-        let appearAlpha = 1;
-
-        if (rawU < 1) {
-          // Плавный полёт по спирали из звёздной пыли в точную позицию
-          const e = 1 - Math.pow(1 - rawU, 3);
-          const curR = p.startR + (p.targetR - p.startR) * e;
-          const cur
+      // 3. Внешние чёткие волны-кольца в 3D-плоскости сердца
+      for (let i = shock
